@@ -1,0 +1,126 @@
+model:
+  base_learning_rate: 1.0e-04
+  target: easyanimate.vae.ldm.models.wan_vae_hybrid.HybridWanVAE_Lightning
+  params:
+    monitor: val/rec_loss
+
+    # EasyAnimate VAE configuration (encoder)
+    easyanimate_vae_config:
+      in_channels: 3
+      out_channels: 3
+      ch: 128
+      ch_mult: [1, 2, 4, 4]
+      block_out_channels: [128, 256, 512, 512]
+      down_block_types: ("SpatialDownBlock3D", "SpatialTemporalDownBlock3D", "SpatialTemporalDownBlock3D", "SpatialTemporalDownBlock3D")
+      up_block_types: ("SpatialUpBlock3D", "SpatialTemporalUpBlock3D", "SpatialTemporalUpBlock3D", "SpatialTemporalUpBlock3D")
+      mid_block_type: "MidBlock3D"
+      mid_block_use_attention: true
+      mid_block_attention_type: "3d"
+      mid_block_num_attention_heads: 1
+      layers_per_block: 2
+      act_fn: "silu"
+      num_attention_heads: 1
+      latent_channels: 4
+      norm_num_groups: 32
+      slice_mag_vae: false
+      slice_compression_vae: false
+      cache_compression_vae: false
+      cache_mag_vae: false
+      spatial_group_norm: false
+      mini_batch_encoder: 9
+      mini_batch_decoder: 3
+
+    # Path to pretrained EasyAnimate VAE
+    easyanimate_ckpt_path: models/Diffusion_Transformer/EasyAnimateV5-12b-zh-InP/vae/diffusion_pytorch_model.safetensors
+
+    # Wan VAE configuration (decoder)
+    wan_vae_model_id: "Wan-AI/Wan2.1-T2V-14B"
+    wan_vae_subfolder: "vae"
+
+    # Hybrid model configuration
+    projection_type: "conv3d"  # "conv3d" or "linear"
+    trainable_components: "projection"  # "projection", "decoder", or "both"
+
+    # Training configuration
+    learning_rate: 1.0e-04
+    kl_weight: 1.0e-06
+    use_gan_loss: true  # Set to false for faster training without discriminator
+
+    # Processing configuration
+    mini_batch_encoder: 9
+    mini_batch_decoder: 3
+
+    # Loss configuration
+    lossconfig:
+      target: easyanimate.vae.ldm.modules.losses.LPIPSWithDiscriminator
+      params:
+        disc_start: 50001  # Start discriminator after this many steps
+        kl_weight: 1.0e-06
+        disc_weight: 0.5
+        l2_loss_weight: 0.1
+        l1_loss_weight: 1.0
+        perceptual_weight: 1.0
+
+data:
+  target: train_vae.DataModuleFromConfig
+  params:
+    batch_size: 1  # Start with 1 due to memory constraints with Wan decoder
+    wrap: true
+    num_workers: 4
+    train:
+      target: easyanimate.vae.ldm.data.dataset_image_video.CustomSRTrain
+      params:
+        data_json_path: pretrain.json
+        data_root: /path/to/your/video/data  # UPDATE THIS
+        size: 256  # Start with lower resolution
+        degradation: pil_nearest
+        video_size: 256
+        video_len: 9  # Number of frames
+        slice_interval: 1
+    validation:
+      target: easyanimate.vae.ldm.data.dataset_image_video.CustomSRValidation
+      params:
+        data_json_path: pretrain.json
+        data_root: /path/to/your/video/data  # UPDATE THIS
+        size: 256
+        degradation: pil_nearest
+        video_size: 256
+        video_len: 9
+        slice_interval: 1
+
+lightning:
+  callbacks:
+    image_logger:
+      target: train_vae.ImageLogger
+      params:
+        batch_frequency: 1000  # Log images every N batches
+        max_images: 4
+        increase_log_steps: true
+
+    model_checkpoint:
+      target: pytorch_lightning.callbacks.ModelCheckpoint
+      params:
+        dirpath: checkpoints
+        filename: "wan-hybrid-{epoch:02d}-{val_rec_loss:.4f}"
+        monitor: val/rec_loss
+        save_top_k: 3
+        mode: min
+        save_last: true
+
+  trainer:
+    benchmark: true
+    accumulate_grad_batches: 4  # Effective batch size = 1 * 4 = 4
+    max_epochs: 100
+    precision: 16  # Use mixed precision for memory efficiency
+    gradient_clip_val: 1.0
+    val_check_interval: 0.25  # Validate 4 times per epoch
+    log_every_n_steps: 50
+
+    # GPU configuration - update based on your setup
+    gpus: "0,1,2,3"  # Use 4 GPUs
+    num_nodes: 1
+    strategy: ddp  # Distributed data parallel
+
+    # Optional: uncomment for debugging
+    # limit_train_batches: 100
+    # limit_val_batches: 10

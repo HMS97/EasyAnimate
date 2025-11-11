@@ -1,0 +1,92 @@
+# Simplified configuration for quick Wan VAE hybrid training
+# Without discriminator for faster iteration
+
+model:
+  base_learning_rate: 2.0e-04  # Higher LR for faster convergence
+  target: easyanimate.vae.ldm.models.wan_vae_hybrid.HybridWanVAE_Lightning
+  params:
+    monitor: val/rec_loss
+
+    # EasyAnimate VAE configuration (encoder - frozen)
+    easyanimate_vae_config:
+      in_channels: 3
+      out_channels: 3
+      ch: 128
+      ch_mult: [1, 2, 4, 4]
+      block_out_channels: [128, 256, 512, 512]
+      down_block_types: ("SpatialDownBlock3D", "SpatialTemporalDownBlock3D", "SpatialTemporalDownBlock3D", "SpatialTemporalDownBlock3D")
+      up_block_types: ("SpatialUpBlock3D", "SpatialTemporalUpBlock3D", "SpatialTemporalUpBlock3D", "SpatialTemporalUpBlock3D")
+      mid_block_type: "MidBlock3D"
+      mid_block_use_attention: true
+      latent_channels: 4
+      layers_per_block: 2
+
+    # Path to pretrained EasyAnimate VAE (UPDATE THIS PATH)
+    easyanimate_ckpt_path: models/Diffusion_Transformer/EasyAnimateV5-12b-zh-InP/vae/diffusion_pytorch_model.safetensors
+
+    # Wan VAE configuration (decoder)
+    wan_vae_model_id: "Wan-AI/Wan2.1-T2V-14B"
+    wan_vae_subfolder: "vae"
+
+    # Hybrid model configuration
+    projection_type: "conv3d"
+    trainable_components: "projection"  # Only train projection layer initially
+
+    # Training configuration (no discriminator)
+    learning_rate: 2.0e-04
+    kl_weight: 1.0e-06
+    use_gan_loss: false  # Faster training without GAN
+
+    # Processing configuration
+    mini_batch_encoder: 9
+    mini_batch_decoder: 3
+
+data:
+  target: train_vae.DataModuleFromConfig
+  params:
+    batch_size: 2  # Can use larger batch without discriminator
+    wrap: true
+    num_workers: 4
+    train:
+      target: easyanimate.vae.ldm.data.dataset_image_video.CustomSRTrain
+      params:
+        data_json_path: pretrain.json
+        data_root: /path/to/your/video/data  # UPDATE THIS
+        size: 256
+        degradation: pil_nearest
+        video_size: 256
+        video_len: 9
+        slice_interval: 1
+    validation:
+      target: easyanimate.vae.ldm.data.dataset_image_video.CustomSRValidation
+      params:
+        data_json_path: pretrain.json
+        data_root: /path/to/your/video/data  # UPDATE THIS
+        size: 256
+        degradation: pil_nearest
+        video_size: 256
+        video_len: 9
+        slice_interval: 1
+
+lightning:
+  callbacks:
+    image_logger:
+      target: train_vae.ImageLogger
+      params:
+        batch_frequency: 500
+        max_images: 4
+        increase_log_steps: true
+
+  trainer:
+    benchmark: true
+    accumulate_grad_batches: 2  # Effective batch size = 2 * 2 = 4
+    max_epochs: 50
+    precision: 16
+    gradient_clip_val: 1.0
+    val_check_interval: 0.5
+    log_every_n_steps: 20
+
+    # GPU configuration
+    gpus: "0,1"  # Use 2 GPUs for faster training
+    num_nodes: 1
+    strategy: ddp
